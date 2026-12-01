@@ -132,6 +132,11 @@ Marked `GLIDEPATH` in the source.
   D3D12Core (`[Shaders] AsyncWithD3D12Mod = 1` forces them on); the recorded pipelines
   file is no longer moved aside by other programs that load the DLL (the game's crash
   reporter did, leaving a broken file after a crash).
+- 0.4.2: the fix binds to the game's own device on the primary GPU (Unreal Engine makes a
+  test device on every adapter first - an integrated GPU, or extra entries Windows lists for
+  the same GPU, were picked up instead); a deadlock that left stand-ins compiling forever is
+  fixed; only objects attached with `SetPrivateDataInterface` wait for the real pipeline.
+
 ## Credits
 
 - Ishimura Patch by lukeman3000 - the D3D12 suballocation, logging and crash report
