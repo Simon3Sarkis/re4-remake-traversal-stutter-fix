@@ -46,6 +46,24 @@ it that way: with `1` the game doesn't start next to RE4RS.
 Don't use another stutter tool that also hooks Direct3D 12 pipelines (SCSKiller, for
 example) at the same time - not tested.
 
+## Two options (new in 0.4.0)
+
+The download has two settings files:
+
+- **`glidepath.ini` - Option B (the default): stand-in pipelines.** When the game needs
+  a graphics pipeline that hasn't been built on your PC yet, it gets a stand-in at once
+  and the real one compiles in the background; what it draws appears a few frames late
+  the first time, instead of the frame stalling. This removes most shader hitches even
+  on a first playthrough. Compute pipelines are never stood in for (skipping compute
+  work can leave lasting glitches), so a first playthrough can still show a few short
+  compute-shader hitches - once each, then they are preloaded.
+- **`Option A\glidepath.ini` - Option A: no stand-ins.** If you see anything wrong on
+  screen (objects missing for more than a moment, flicker), copy this one over
+  `glidepath.ini`. Shaders are then recorded in the first session and preloaded from the
+  second, with no pop-in.
+
+Option B is new for RESIDENT EVIL 4: it has been checked to start and run with RE4RS, but not yet played through - if you see anything wrong, use Option A, which works like 0.3.1.
+
 ## How it works
 
 - **GPU memory suballocation** (from Ishimura Patch): the game's small GPU memory
@@ -75,7 +93,7 @@ Nothing in the game's files or code is modified. The fix hooks only Direct3D 12.
 
 Everything is in `glidepath.ini`. **F9** switches the memory fix on and off while
 playing (rising chime = on), **F8** marks a stutter in the log.
-`[Shaders] Preload = 0` turns the shader preloading off (recording carries on);
+`[Shaders] Async = 0` turns the stand-ins off; `[Shaders] Preload = 0` turns the shader preloading off (recording carries on);
 `[Fix] SuballocateZeroed = 0` turns the zero-filled memory pools off,
 `[Fix] ZeroedGpuWrittenTextures = 0` only the GPU-written textures part.
 
@@ -101,6 +119,10 @@ Marked `GLIDEPATH` in the source.
   (`frostbite.h`), the texture pool cap, the data read throttle, the development
   probe. Reflex is left to the game.
 - This game's profile: `profiles/RE4.ini`.
+- 0.4.0: stand-in pipelines (`[Shaders] Async`, `pso.cpp`); frame timing that falls back to
+  the kernel's present calls when something else takes over DXGI's Present; a controller
+  recorder for automated test runs (`input.cpp`, off unless `[Input] Mode` is set); the last
+  launch's log kept as `glidepath.last-launch.log`.
 
 ## Credits
 
