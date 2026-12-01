@@ -136,6 +136,9 @@ Marked `GLIDEPATH` in the source.
   test device on every adapter first - an integrated GPU, or extra entries Windows lists for
   the same GPU, were picked up instead); a deadlock that left stand-ins compiling forever is
   fixed; only objects attached with `SetPrivateDataInterface` wait for the real pipeline.
+- 0.4.3: stand-ins turn themselves off whenever a `d3d12.dll` mod such as RE4RS is loaded,
+  with or without its Agility SDK files (RE4RS attached an object to a stand-in and the game
+  crashed in D3D12Core); in RE4 they covered about 1 pipeline in 30,000 anyway.
 
 ## Credits
 

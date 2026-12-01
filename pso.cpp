@@ -1209,7 +1209,10 @@ static bool D3D12ModOnSystemCore(ID3D12Device* dev, char* mod, size_t modN)
     if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             (LPCSTR)*(void**)dev, &core) || !GetModuleFileNameA(core, corePath, MAX_PATH))
         return false;
-    if (!InSystemDir(corePath)) return false;          // an Agility SDK D3D12Core: fine
+    // RE4 0.4.3: any D3D12Core. With RE4RS's Agility SDK files too, RE4RS attached an
+    // object to the session's one stand-in and the game crashed in D3D12Core on an
+    // NVIDIA driver thread right after (2026-12-01, 17:44) - and in RE4 stand-ins cover
+    // about 1 pipeline in 30,000, so they aren't worth any risk next to a D3D12 mod.
     HMODULE mods[1024]; DWORD need = 0;
     if (!K32EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &need)) return false;
     for (DWORD i = 0; i < need / sizeof(HMODULE) && i < 1024; ++i)
@@ -1246,9 +1249,8 @@ void PsoDeviceReady(ID3D12Device* dev, PFN_CPS oCPS, PFN_CRS oCRS)
         if (D3D12ModOnSystemCore(dev, mod, sizeof(mod)))
         {
             s_async = 0;
-            PLOG("SHADERS: stand-in pipelines OFF - a d3d12.dll mod (%s) is running on Windows' own D3D12Core, "
-                 "where stand-ins can crash it (RE4RS: install its optional D3D12 Agility SDK files to use them; "
-                 "[Shaders] AsyncWithD3D12Mod = 1 forces them on). Recording and preloading stay on.", mod);
+            PLOG("SHADERS: stand-in pipelines OFF - a d3d12.dll mod is loaded (%s); with RE4RS they crashed the game "
+                 "and cover almost nothing in RE4 ([Shaders] AsyncWithD3D12Mod = 1 forces them on). Recording and preloading stay on.", mod);
         }
     }
     if (s_async)
