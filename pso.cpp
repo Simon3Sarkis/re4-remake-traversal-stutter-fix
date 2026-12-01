@@ -107,6 +107,7 @@ static volatile LONG s_aComputeMade;
 // buffer hung the GPU in Khazan (2026-11-30). While a compute stand-in compiles, and for
 // a moment after it is ready (its first real run), every ExecuteIndirect is held back.
 static int s_asyncGuard = 1;
+static int s_asyncWithMod = 0;   // [Shaders] AsyncWithD3D12Mod (0.4.1)
 static volatile LONG s_aComputePending;
 static volatile LONG64 s_aGuardUntil;   // QPC
 static volatile LONG64 s_aIndirectHeld;
@@ -1140,6 +1141,7 @@ void PsoInit(const char* ini, const char* dir)
     if (s_cfg.after < 0) s_cfg.after = PRELOAD_AFTER_GAME_PSOS;
     s_testIgnoreExe = GetPrivateProfileIntA("Shaders", "TestIgnoreExe", 0, ini);
     s_async = GetPrivateProfileIntA("Shaders", "Async", 0, ini) ? 1 : 0;
+    s_asyncWithMod = GetPrivateProfileIntA("Shaders", "AsyncWithD3D12Mod", 0, ini);
     s_asyncThreads = GetPrivateProfileIntA("Shaders", "AsyncThreads", 0, ini);
     if (s_asyncThreads <= 0 || s_asyncThreads > 64)
     {
@@ -1170,12 +1172,55 @@ void PsoInit(const char* ini, const char* dir)
     if (s_cfg.record && (t = CreateThread(NULL, 0, WriterThread, NULL, 0, NULL))) CloseHandle(t);
 }
 
+// GLIDEPATH 0.4.1: stand-ins off when a d3d12.dll mod runs on Windows' own D3D12Core.
+// RE4RS without its optional Agility SDK files (RE4RS\bin\D3D12) attaches its own
+// objects to pipelines and, when one is replaced, calls into D3D12Core about the
+// pipeline - a stand-in isn't a D3D12Core object, and D3D12Core crashes (reported
+// on RE4 2026-12-01, reproduced by renaming that folder). With the Agility files
+// RE4RS takes another path and stand-ins work.
+static bool InSystemDir(const char* path)
+{
+    char sys[MAX_PATH]; UINT n = GetSystemDirectoryA(sys, MAX_PATH);
+    return n && n < MAX_PATH && _strnicmp(path, sys, n) == 0 && (path[n] == '\\' || path[n] == '/');
+}
+
+static bool D3D12ModOnSystemCore(ID3D12Device* dev, char* mod, size_t modN)
+{
+    HMODULE core = NULL; char corePath[MAX_PATH] = "";
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCSTR)*(void**)dev, &core) || !GetModuleFileNameA(core, corePath, MAX_PATH))
+        return false;
+    if (!InSystemDir(corePath)) return false;          // an Agility SDK D3D12Core: fine
+    HMODULE mods[1024]; DWORD need = 0;
+    if (!K32EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &need)) return false;
+    for (DWORD i = 0; i < need / sizeof(HMODULE) && i < 1024; ++i)
+    {
+        char p[MAX_PATH];
+        if (!GetModuleFileNameA(mods[i], p, MAX_PATH)) continue;
+        const char* base = strrchr(p, '\\'); base = base ? base + 1 : p;
+        if (_stricmp(base, "d3d12.dll") == 0 && !InSystemDir(p))
+        { strncpy_s(mod, modN, p, _TRUNCATE); return true; }
+    }
+    return false;
+}
+
 void PsoDeviceReady(ID3D12Device* dev, PFN_CPS oCPS, PFN_CRS oCRS)
 {
     if (s_dev || !oCPS) return;
     dev->AddRef();
     s_dev = dev; s_oCPS = oCPS; s_oCRS = oCRS;
     PLOG("config: [Shaders] Async = %d | AsyncCompute = %d (guard %d) | AsyncThreads = %d | AsyncMaxQueue = %d", s_async, s_asyncCompute, s_asyncGuard, s_asyncThreads, s_asyncMaxQueue);
+    if (s_async && !s_asyncWithMod)
+    {
+        char mod[MAX_PATH] = "";
+        if (D3D12ModOnSystemCore(dev, mod, sizeof(mod)))
+        {
+            s_async = 0;
+            PLOG("SHADERS: stand-in pipelines OFF - a d3d12.dll mod (%s) is running on Windows' own D3D12Core, "
+                 "where stand-ins can crash it (RE4RS: install its optional D3D12 Agility SDK files to use them; "
+                 "[Shaders] AsyncWithD3D12Mod = 1 forces them on). Recording and preloading stay on.", mod);
+        }
+    }
     if (s_async)
     {
         AsyncPso* probe = new AsyncPso();

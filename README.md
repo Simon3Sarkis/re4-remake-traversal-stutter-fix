@@ -64,6 +64,8 @@ The download has two settings files:
 
 Option B is new for RESIDENT EVIL 4: it has been checked to start and run with RE4RS, but not yet played through - if you see anything wrong, use Option A, which works like 0.3.1.
 
+**RE4RS users:** Option B needs RE4RS's optional D3D12 Agility SDK files (in `RE4RS\bin\D3D12`). Without them, RE4RS running on Windows' own D3D12 crashes the game when stand-ins are on (fixed in 0.4.1: Glidepath now notices that setup and turns stand-ins off by itself - the log says "stand-in pipelines OFF"). Recording and preloading still work.
+
 ## How it works
 
 - **GPU memory suballocation** (from Ishimura Patch): the game's small GPU memory
@@ -123,6 +125,9 @@ Marked `GLIDEPATH` in the source.
   the kernel's present calls when something else takes over DXGI's Present; a controller
   recorder for automated test runs (`input.cpp`, off unless `[Input] Mode` is set); the last
   launch's log kept as `glidepath.last-launch.log`.
+- 0.4.1: stand-ins turn themselves off when a `d3d12.dll` mod runs on Windows' own
+  D3D12Core (RE4RS without its Agility SDK files crashed with them); `[Shaders]
+  AsyncWithD3D12Mod = 1` forces them on.
 
 ## Credits
 
