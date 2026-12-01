@@ -46,26 +46,27 @@ it that way: with `1` the game doesn't start next to RE4RS.
 Don't use another stutter tool that also hooks Direct3D 12 pipelines (SCSKiller, for
 example) at the same time - not tested.
 
-## Two options (new in 0.4.0)
+## Two downloads (0.4.1)
 
-The download has two settings files:
+Each release has two downloads. Pick **one**; each is complete on its own (`winmm.dll`,
+`glidepath.ini`, this README, the license).
 
-- **`glidepath.ini` - Option B (the default): stand-in pipelines.** When the game needs
-  a graphics pipeline that hasn't been built on your PC yet, it gets a stand-in at once
-  and the real one compiles in the background; what it draws appears a few frames late
-  the first time, instead of the frame stalling. This removes most shader hitches even
-  on a first playthrough. Compute pipelines are never stood in for (skipping compute
-  work can leave lasting glitches), so a first playthrough can still show a few short
-  compute-shader hitches - once each, then they are preloaded.
-- **`Option A\glidepath.ini` - Option A: no stand-ins.** If you see anything wrong on
-  screen (objects missing for more than a moment, flicker), copy this one over
-  `glidepath.ini`. Shaders are then recorded in the first session and preloaded from the
-  second, with no pop-in.
+- **Standard (recommended):** memory pooling, shader recording and preloading. Shaders
+  are recorded in your first session and preloaded from the second, with no pop-in.
+  Tested with and without RE4RS's Agility SDK files.
+- **Stand-in shaders (experimental):** the same, plus stand-in pipelines: when the game
+  needs a graphics pipeline that hasn't been built on your PC yet, it gets a stand-in at
+  once and the real one compiles in the background (what it draws appears a few frames
+  late the first time, instead of the frame stalling). In RESIDENT EVIL 4 this covers
+  very little - the game builds almost all of its shaders through its own pipeline cache,
+  which stand-ins don't touch (about 1 of 30,000 in testing) - so the Standard download
+  loses almost nothing. Use it only if you want to try it; if anything goes wrong, switch
+  to Standard.
 
-Option B is new for RESIDENT EVIL 4: it has been checked to start and run with RE4RS, but not yet played through - if you see anything wrong, use Option A, which works like 0.3.1.
-
-**RE4RS users:** Option B needs RE4RS's optional D3D12 Agility SDK files (in `RE4RS\bin\D3D12`). Without them, RE4RS running on Windows' own D3D12 crashes the game when stand-ins are on (fixed in 0.4.1: Glidepath now notices that setup and turns stand-ins off by itself - the log says "stand-in pipelines OFF"). Recording and preloading still work.
-
+**Stand-ins and RE4RS:** in 0.4.0, stand-ins could crash the game with RE4RS (RE4RS
+attaches its own objects to pipelines). 0.4.1 hands those objects to the real pipeline,
+and turns stand-ins off by itself when RE4RS runs without its optional D3D12 Agility SDK
+files (`RE4RS\bin\D3D12`) - the log then says "stand-in pipelines OFF".
 ## How it works
 
 - **GPU memory suballocation** (from Ishimura Patch): the game's small GPU memory
@@ -95,7 +96,7 @@ Nothing in the game's files or code is modified. The fix hooks only Direct3D 12.
 
 Everything is in `glidepath.ini`. **F9** switches the memory fix on and off while
 playing (rising chime = on), **F8** marks a stutter in the log.
-`[Shaders] Async = 0` turns the stand-ins off; `[Shaders] Preload = 0` turns the shader preloading off (recording carries on);
+`[Shaders] Async = 1` turns the stand-ins on (the experimental download has it on); `[Shaders] Preload = 0` turns the shader preloading off (recording carries on);
 `[Fix] SuballocateZeroed = 0` turns the zero-filled memory pools off,
 `[Fix] ZeroedGpuWrittenTextures = 0` only the GPU-written textures part.
 
@@ -125,10 +126,12 @@ Marked `GLIDEPATH` in the source.
   the kernel's present calls when something else takes over DXGI's Present; a controller
   recorder for automated test runs (`input.cpp`, off unless `[Input] Mode` is set); the last
   launch's log kept as `glidepath.last-launch.log`.
-- 0.4.1: stand-ins turn themselves off when a `d3d12.dll` mod runs on Windows' own
-  D3D12Core (RE4RS without its Agility SDK files crashed with them); `[Shaders]
-  AsyncWithD3D12Mod = 1` forces them on.
-
+- 0.4.1: two downloads, Standard (no stand-ins) recommended; stand-ins pass the private
+  data mods attach to pipelines on to the real pipeline (RE4RS crashed with them on the
+  stand-in), and turn themselves off when a `d3d12.dll` mod runs on Windows' own
+  D3D12Core (`[Shaders] AsyncWithD3D12Mod = 1` forces them on); the recorded pipelines
+  file is no longer moved aside by other programs that load the DLL (the game's crash
+  reporter did, leaving a broken file after a crash).
 ## Credits
 
 - Ishimura Patch by lukeman3000 - the D3D12 suballocation, logging and crash report
