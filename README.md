@@ -71,9 +71,10 @@ files (`RE4RS\bin\D3D12`) - the log then says "stand-in pipelines OFF".
 
 - **GPU memory suballocation** (from Ishimura Patch): the game's small GPU memory
   requests are carved out of a few large blocks made ahead of time, instead of each
-  one being a slow round trip to Windows and the driver. The blocks may take up to
-  40% of the graphics memory Windows gives the game (`MaxPoolMB = 0`, automatic), and
-  none is added once the card is at 90% of its budget.
+  one being a slow round trip to Windows and the driver. Both GPU pools together may
+  take up to 30% of the graphics memory Windows gives the game (`MaxPoolMB = 0`,
+  automatic; about 2 GB on an 8 GB card), none is added once the card is at 80% of its
+  budget, and blocks that stay empty for 10 seconds go back to Windows (0.4.4).
 - **Zero-filled memory** (new in 0.3.0): RE Engine asks for most of its memory
   "cleared to zero", which reused memory can't promise. Those requests get blocks of
   their own, cleared once when made; each piece is handed out only once, and blocks
@@ -139,6 +140,12 @@ Marked `GLIDEPATH` in the source.
 - 0.4.3: stand-ins turn themselves off whenever a `d3d12.dll` mod such as RE4RS is loaded,
   with or without its Agility SDK files (RE4RS attached an object to a stand-in and the game
   crashed in D3D12Core); in RE4 they covered about 1 pipeline in 30,000 anyway.
+- 0.4.4: less VRAM held by the memory fix - players with 8-12 GB cards reported VRAM filling up
+  and stutter. Both GPU pools now share one cap of 30% of the budget (was up to 40% + 20%);
+  no block is added above 80% of the budget (was 90%); blocks empty for 10 s go back to
+  Windows, one spare kept (were kept until 95%); the zero-filled pool stops growing while
+  over half of it is freed-but-not-reusable space. The STATS lines say how much VRAM the
+  pools hold.
 
 ## Credits
 

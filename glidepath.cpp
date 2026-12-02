@@ -113,7 +113,7 @@ static char g_ueSummary[512] = "";   // what UeApplyEngineIni did (DllMain), log
 // The version only changes when a version is released. Which build this is
 // - the commit it was built from, uncommitted changes, when - comes from
 // build.bat (build_id.h) and the compiler, so every log names its exact build.
-static const char* MOD_VERSION = "0.4.3";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
+static const char* MOD_VERSION = "0.4.4";   // GLIDEPATH version (forked from Ishimura Patch 0.3.12)
 #if __has_include("build_id.h")
 #include "build_id.h"
 #else
@@ -398,10 +398,11 @@ static const char* DEFAULT_INI =
 "\n"
 "; (read at launch) The large blocks in graphics memory: their size (MB,\n"
 "; 16-256), how many are made when the game starts (0-16), and the most they\n"
-"; may total (MB, 256-16384; 0 = automatic: 40% of the memory budget Windows\n"
-"; gives the game, at least 1024 - about 9 GB on a 24 GB card, 3 GB on an\n"
-"; 8 GB one). Whatever the cap, no block is added while the card is over 90%\n"
-"; of its budget, and empty ones are given back above 95%.\n"
+"; may total - both GPU pools together (MB, 256-16384; 0 = automatic: 30% of\n"
+"; the memory budget Windows gives the game, at least 1024 - about 7 GB on a\n"
+"; 24 GB card, 2 GB on an 8 GB one). No block is added while the card is over\n"
+"; 80% of its budget; empty blocks go back after 10 s (one spare is kept), and\n"
+"; at once above 85%.\n"
 "BlockMB = 128\n"
 "PrewarmBlocks = 4\n"
 "MaxPoolMB = 0\n"
@@ -1247,6 +1248,7 @@ struct SubBlock
     UINT        overflowMax;                  // the highest of any further values, until the block empties
     UINT        applied;                      // what the heap is set to (0: never set - D3D12's default, NORMAL)
     UINT        bump;                         // GLIDEPATH, ZEROED pool: pages handed out so far; only pages from here on are still zero
+    LONGLONG    emptySince;                   // GLIDEPATH 0.4.4: when the block last became empty (0: in use)
 };
 // GLIDEPATH: ZEROED - for games that ask for zero-filled memory (no CREATE_NOT_ZEROED; RE Engine
 // does, for most of its resources). Its blocks are made zero-filled and only hand out pages never
@@ -1305,7 +1307,10 @@ struct SubSlot { SubBlock* block; UINT first, pages; };
 // fixed 4 GB cap in two minutes on a 24 GB card, and the same 4 GB would
 // crowd an 8 GB one. The 90% / 95% budget guard (SubBudgetRoom, SubGiveBack)
 // still applies on top of it.
-static const double SUB_AUTO_SHARE = 0.40;
+// 0.4.4: one cap for both GPU pools together (DEFAULT two thirds, ZEROED one third) and 30% of
+// the budget, down from 40% for DEFAULT plus 20% for ZEROED: players with 8-12 GB cards reported
+// VRAM filling up and stutter.
+static const double SUB_AUTO_SHARE = 0.30;
 static const int    SUB_AUTO_MIN_MB = 1024, SUB_AUTO_MAX_MB = 16384;
 static char g_autoPoolNote[160] = "";
 
@@ -1329,7 +1334,8 @@ static int SubAutoPoolMB()
 
 static void SubSetupPools()
 {
-    int defaultMaxMB = g_cfg.maxPoolMB ? g_cfg.maxPoolMB : SubAutoPoolMB();
+    int totalMaxMB = g_cfg.maxPoolMB ? g_cfg.maxPoolMB : SubAutoPoolMB();   // both GPU pools together
+    int defaultMaxMB = g_cfg.subZeroed ? totalMaxMB * 2 / 3 : totalMaxMB;
     struct { const char* name; D3D12_HEAP_TYPE type; D3D12_HEAP_FLAGS flags; int blockMB, maxMB, prewarm; } def[POOL_COUNT] = {
         { "DEFAULT",  D3D12_HEAP_TYPE_DEFAULT,  D3D12_HEAP_FLAG_CREATE_NOT_ZEROED,
           g_cfg.blockMB, defaultMaxMB, g_cfg.prewarmBlocks },
@@ -1339,7 +1345,7 @@ static void SubSetupPools()
           g_cfg.hostBlockMB, g_cfg.maxHostPoolMB, 1 },
         // GLIDEPATH: zero-filled blocks (no CREATE_NOT_ZEROED); half the DEFAULT cap; nothing unless [Fix] SuballocateZeroed
         { "ZEROED",   D3D12_HEAP_TYPE_DEFAULT,  D3D12_HEAP_FLAG_NONE,
-          g_cfg.blockMB, g_cfg.subZeroed ? defaultMaxMB / 2 : 0, g_cfg.subZeroed ? 1 : 0 },
+          g_cfg.blockMB, g_cfg.subZeroed ? totalMaxMB - defaultMaxMB : 0, g_cfg.subZeroed ? 1 : 0 },
         // GLIDEPATH: the same for zero-filled CPU-visible upload buffers (RE4 makes these mid-play)
         { "ZUPLOAD",  D3D12_HEAP_TYPE_UPLOAD,   D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
           g_cfg.hostBlockMB, g_cfg.subZeroed ? g_cfg.maxHostPoolMB / 2 : 0, g_cfg.subZeroed ? 1 : 0 },
@@ -1363,6 +1369,7 @@ static void SubSetupPools()
     }
 }
 
+static volatile LONG64 g_subDead[8];   // ZEROED dead pages per pool, counted by SubGiveBack under the lock (0.4.4)
 static double PoolMB(LONG64 pages) { return pages * (double)SUB_PAGE / 1048576.0; }
 
 // One line per pool, for STATS, the toggle and new blocks.
@@ -1374,14 +1381,20 @@ static void SubSummary(char* out, size_t n)
         const SubPool& s = g_sub.pools[i];
         p += _snprintf_s(out + p, n - p, _TRUNCATE, "%s%s %ld x %llu MB, %.1f MB used",
                          i ? " | " : "", s.name, s.count, s.blockBytes >> 20, PoolMB(s.totalPages - s.freePages));
+        if (SubIsZeroed(&s) && s.count) p += _snprintf_s(out + p, n - p, _TRUNCATE, " (%.1f MB of it freed, not reusable yet)", PoolMB(g_subDead[i]));
     }
+    UINT64 gpu = 0;
+    for (int i = 0; i < POOL_COUNT; ++i)
+        if (g_sub.pools[i].type == D3D12_HEAP_TYPE_DEFAULT) gpu += (UINT64)g_sub.pools[i].count * g_sub.pools[i].blockBytes;
+    p += _snprintf_s(out + p, n - p, _TRUNCATE, " | GPU pools hold %llu MB of VRAM", (unsigned long long)(gpu >> 20));
 }
 
-// The budget rules. A pool grows only if the new block leaves at least 10% of
-// the budget free; empty blocks go back above 95% (SubGiveBack). The gap
+// The budget rules. A pool grows only if the new block leaves at least 20% of
+// the budget free; empty blocks go back above 85% (SubGiveBack). The gap
 // keeps a block from being handed back and made again in a loop. The card's
 // budget for DEFAULT; system RAM's for UPLOAD and READBACK.
-static const double SUB_GROW_BELOW = 0.90, SUB_GIVE_ABOVE = 0.95;
+// 0.4.4: 80% / 85% (were 90% / 95%) - the game keeps a fifth of its budget for its own memory.
+static const double SUB_GROW_BELOW = 0.80, SUB_GIVE_ABOVE = 0.85;
 static bool SubBudgetRoom(const SubPool& p)
 {
     DXGI_QUERY_VIDEO_MEMORY_INFO m = {};
@@ -1391,8 +1404,34 @@ static bool SubBudgetRoom(const SubPool& p)
 
 // Makes one heap outside the lock, then adds it under the lock - if the pools
 // are still on the device it was made on (they may have retired meanwhile).
+// ZEROED blocks can't reuse pages the game has freed (they are no longer zero) until the whole
+// block is empty. Pages freed but not reusable - the pool's dead space.
+static LONG64 SubDeadPages(const SubPool& p)
+{
+    if (!SubIsZeroed(&p)) return 0;
+    LONG64 dead = 0;
+    for (LONG i = 0; i < p.count; ++i)
+    {
+        const SubBlock* b = p.blocks[i];
+        LONG64 d = (LONG64)b->bump - (LONG64)(b->pages - b->freePages);
+        if (d > 0) dead += d;
+    }
+    return dead;
+}
 static SubBlock* SubGrow(SubPool& p, const char* why)
 {
+    if (SubIsZeroed(&p) && p.count >= 2)
+    {
+        LONG64 dead = g_subDead[&p - g_sub.pools], total = p.totalPages;
+        if (dead * 2 > total)   // 0.4.4: over half of it dead - new requests go the game's way until blocks empty
+        {
+            static volatile LONG said = 0;
+            if (!InterlockedExchange(&said, 1))
+                Log2("SUB: ZEROED pool not growing - %.0f of its %.0f MB are freed but not reusable yet; new zero-filled resources are made the normal way",
+                     PoolMB(dead), PoolMB(total));
+            return NULL;
+        }
+    }
     if (!SubBudgetRoom(p))
     {
         InterlockedIncrement(&g_sub.budgetHeld);
@@ -1699,7 +1738,23 @@ static void SubGiveBack(SubPool& p)
     // GLIDEPATH, ZEROED pool: an empty block with under a quarter of its pages
     // still fresh is recycled any time - the grower makes a fresh one in its place
     bool zeroed = SubIsZeroed(&p);
-    if (!off && !tight && !zeroed) return;
+    // 0.4.4: blocks empty for 10 s go back too, all but one spare - the pools no longer stay at
+    // their largest size after a big area
+    LONGLONG now = Now(), idleTicks = 10 * g_qpcFreq;
+    int idleOld = 0, emptyNow = 0;
+    AcquireSRWLockExclusive(&g_sub.lock);
+    for (LONG i = 0; i < p.count; ++i)
+    {
+        SubBlock* b = p.blocks[i];
+        if (b->freePages != b->pages) { b->emptySince = 0; continue; }
+        ++emptyNow;
+        if (!b->emptySince) b->emptySince = now;
+        else if (now - b->emptySince > idleTicks) ++idleOld;
+    }
+    if (zeroed) InterlockedExchange64(&g_subDead[&p - g_sub.pools], SubDeadPages(p));
+    ReleaseSRWLockExclusive(&g_sub.lock);
+    int idleGive = (!zeroed && emptyNow > 1) ? (idleOld < emptyNow - 1 ? idleOld : emptyNow - 1) : 0;
+    if (!off && !tight && !zeroed && !idleGive) return;
     ID3D12Heap* heaps[SUB_MAX_BLOCKS];
     int n = 0, recycled = 0;
     AcquireSRWLockExclusive(&g_sub.lock);
@@ -1708,7 +1763,9 @@ static void SubGiveBack(SubPool& p)
         SubBlock* b = p.blocks[i];
         if (b->freePages != b->pages) { ++i; continue; }
         bool used = zeroed && b->pages - b->bump < b->pages / 4;
-        if (!off && !tight && !used) { ++i; continue; }
+        bool idle = idleGive > 0 && b->emptySince && now - b->emptySince > idleTicks;
+        if (!off && !tight && !used && !idle) { ++i; continue; }
+        if (idle && !off && !tight) --idleGive;
         if (used && !off && !tight) ++recycled;
         heaps[n++] = b->heap;
         InterlockedAdd64(&p.totalPages, -(LONG64)b->pages);
@@ -1733,7 +1790,7 @@ static void SubGiveBack(SubPool& p)
     char vram[160];
     VramText(vram, sizeof(vram));
     Log2("SUB: %s gave back %d empty block%s (%llu MB, %s) | %s", p.name, n, n == 1 ? "" : "s",
-        (unsigned long long)(n * (p.blockBytes >> 20)), off ? "the fix is off" : "near the memory budget", vram);
+        (unsigned long long)(n * (p.blockBytes >> 20)), off ? "the fix is off" : tight ? "near the memory budget" : "empty for 10 s", vram);
 }
 
 // Blocks whose wanted priority changed since it was set (resources freed): set
@@ -2020,7 +2077,7 @@ static void SubPrewarm(ID3D12Device* dev)
     HANDLE t = CreateThread(NULL, 0, SubGrowThread, NULL, 0, NULL);
     if (t) CloseHandle(t);
     InterlockedExchange(&g_sub.on, g_cfg.suballocate);
-    char sum[256];
+    char sum[640];
     SubSummary(sum, sizeof(sum));
     Log("setup: suballocation %s | prewarmed in %.1f ms: %s | resources up to %d KB (host pools %d KB) | caps %d MB / %d MB",
         g_sub.on ? "ON" : "off (ToggleKey switches it)", ms, sum,
@@ -2549,7 +2606,7 @@ static void OnFrame()
             g_pso.allocators[D3D12_COMMAND_LIST_TYPE_COMPUTE], g_pso.allocators[D3D12_COMMAND_LIST_TYPE_COPY], vram);
         if (g_sub.tierOk)
         {
-            char sum[256];
+            char sum[640];
             SubSummary(sum, sizeof(sum));
             Log2("SUB fix %s | %s | %ld live, %ld made, %ld fell back (%ld at a pool cap), %ld block failures"
                 " | growth held at the memory budget %ld times, %ld empty blocks given back",
@@ -4267,7 +4324,7 @@ static void WriteCrashFile(HRESULT reason, const char* seenBy)
     fprintf(f, "WHAT HAPPENED\nThe game's graphics device was removed: %s (0x%08lX): %s.\n\n", name, (unsigned long)reason, meaning);
 
     // the mod's side
-    char sum[256] = "", vram[160] = "";
+    char sum[640] = "", vram[160] = "";
     if (g_sub.tierOk) SubSummary(sum, sizeof(sum));
     VramText(vram, sizeof(vram));
     PoolCrashed();
@@ -5152,7 +5209,7 @@ static DWORD WINAPI KeyThread(LPVOID)
                 g_cfg.suballocate = now;
                 bool saved = IniSetValue(INI_FIX, KEY_SUBALLOCATE, now ? "1" : "0");
                 PlayChime(now ? CHIME_ON : CHIME_OFF);
-                char sum[256];
+                char sum[640];
                 SubSummary(sum, sizeof(sum));
                 char vram[160];
                 VramText(vram, sizeof(vram));
@@ -5255,7 +5312,7 @@ static void LoadConfigLive()
         else
         {
             InterlockedExchange(&g_sub.on, c.suballocate);
-            char sum[256];
+            char sum[640];
             SubSummary(sum, sizeof(sum));
             Log2("FIX: suballocation switched %s (live) | %s | %ld live, %ld made, %ld fell back",
                 c.suballocate ? "ON" : "OFF", sum, g_sub.live, g_sub.made, g_sub.fellBack);
